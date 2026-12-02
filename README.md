@@ -6,24 +6,21 @@ to not have to maintain a full fork.
 
 ## Design
 
-There is one directory per software patched, full of ordered patch files. The
-`.patch` files are applied as Git commits on top of the pinned commit. The other
-files are executed (if possible), such that they can do a change; any residual
-changes are committed with the name of the file.
+Each patched project has its own directory. `vibectl apply` checks out the
+pinned commit and applies files in `patches/` in filename order. It applies
+`.patch` files with `git am` and runs other executable files from the checkout.
+If a script leaves changes, they are committed using the script's filename
+as the commit message. Other files are skipped.
 
 Each software thus entails a structure like:
 
 ```
 software-name/
-  metadata.toml                 Information about the repository (e.g. upstream repo, branch, current commit)
+  metadata.toml                 Upstream URL, branch, commit SHA, and build command
   patches/
     0001-add-PKGBUILD.patch     A git commit to apply
     0002-delete-docker.sh       A script to run & commit
   src/                          The patched source code. Gitignored.
 ```
 
-There is also some tooling in `scripts/`.
-
-## Patched software
-
-- [sone](https://github.com/lullabyX/sone): a Linux TIDAL client.
+See the `vibectl` script for help in how to use the repository's tooling.

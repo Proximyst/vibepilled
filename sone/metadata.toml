@@ -1,0 +1,4 @@
+repo = "https://github.com/lullabyX/sone.git"
+branch = "master"
+commit = "7f2e0ccc14460f2cd2aa091955719af287a0e337"
+build = "build-scripts/build/pacman.sh"

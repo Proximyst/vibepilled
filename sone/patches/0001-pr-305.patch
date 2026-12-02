@@ -1,0 +1,26 @@
+From 4fac3cdd8356d7ec7b4b0fb5b325bd3819f688d7 Mon Sep 17 00:00:00 2001
+X-Vibectl-PR: https://github.com/lullabyx/sone/pull/305 sha256=654096db9932e44f4ebad5eb9f2011ccdf019a1637b956d4a3eb0eaeb80d326a
+From: Maik Glatki <maik@glatki.eu>
+Date: Sun, 29 Nov 2026 15:13:42 +0100
+Subject: [PATCH] perf(ui): play the drawer's animated cover only while it is
+ open [AI-assisted]
+
+In testing, web process CPU with the drawer closed fell from 14% to 5%
+(together with the playing-bars change).
+---
+ src/components/NowPlayingDrawer.tsx | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/components/NowPlayingDrawer.tsx b/src/components/NowPlayingDrawer.tsx
+index f54f25250..562138f5f 100644
+--- a/src/components/NowPlayingDrawer.tsx
++++ b/src/components/NowPlayingDrawer.tsx
+@@ -1644,7 +1644,7 @@ export default function NowPlayingDrawer() {
+             className="w-full aspect-square shrink-0"
+             style={{ maxWidth: MAX_COVER_SIZE, width: coverSize ?? undefined }}
+           >
+-            {animatedCover ? (
++            {animatedCover && drawerOpen ? (
+               <TidalVideoCover
+                 cover={currentTrack.album?.cover}
+                 videoCover={currentTrack.album?.videoCover}
