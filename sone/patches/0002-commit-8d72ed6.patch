@@ -1,0 +1,366 @@
+From 8d72ed6b7307fab8ccfc0b9f8b700716209f1527 Mon Sep 17 00:00:00 2001
+From: Mariell Hoversholm <mariell@mardroemmar.dev>
+Date: Tue, 24 Nov 2026 07:54:46 +0100
+Subject: [PATCH] fix(favorites): stop Loved Tracks pagination at empty pages
+
+TIDAL can return an empty favorites page while still reporting more
+tracks. Loved Tracks trusted that total and kept requesting the same
+offset during background loading, which could exhaust WebKit memory.
+
+Treat an empty page as the end in the desktop list and the playback
+pager. Keep paging through short, nonempty pages and show the number
+of loaded tracks once the desktop list reaches the end.
+
+Fixes: #67
+
+Generated with omp (https://omp.sh/).
+
+Co-Authored-By: GPT-6.2-Sol medium <codex@openai.com>
+---
+ README.md                             |   3 +
+ src/components/FavoritesView.test.tsx | 145 ++++++++++++++++++++++++++
+ src/components/FavoritesView.tsx      |  77 ++++++++------
+ src/lib/trackSources.test.ts          |  11 ++
+ src/lib/trackSources.ts               |   4 +-
+ 5 files changed, 209 insertions(+), 31 deletions(-)
+ create mode 100644 src/components/FavoritesView.test.tsx
+
+diff --git a/README.md b/README.md
+index 84c78a256..8fbc2c01c 100644
+--- a/README.md
++++ b/README.md
+@@ -411,6 +411,9 @@ If it's missing, install the GStreamer "bad" plugin set and restart SONE — `gs
+ **Playback errors in exclusive/bit-perfect mode?**
+ SONE automatically detects your DAC's supported formats and sample rates, but if playback still fails, your hardware may not support the source format at all. Try a lower quality tier or switch to normal output mode.
+ 
++**Loved Tracks shows fewer tracks than expected?**
++TIDAL can report more favorites than it returns. On desktop, SONE uses the tracks TIDAL actually returns and updates the count once it reaches the end of the list.
++
+ **Gamepad d-pad does nothing or the triggers act wrong in TV mode?**
+ A controller missing from libmanette's built-in layouts gets a fallback layout with no d-pad and the triggers on the wrong axes. libmanette 0.2.7 (Ubuntu 24.04) has no DualSense layout, for one. Add the controller's `platform:Linux` lines from the [SDL controller database](https://github.com/mdqinc/SDL_GameControllerDB) to `~/.config/libmanette/gamecontrollerdb` and reconnect it.
+ 
+diff --git a/src/components/FavoritesView.test.tsx b/src/components/FavoritesView.test.tsx
+new file mode 100644
+index 000000000..12f7380d6
+--- /dev/null
++++ b/src/components/FavoritesView.test.tsx
+@@ -0,0 +1,145 @@
++import {
++  act,
++  cleanup,
++  fireEvent,
++  render,
++  screen,
++} from "@testing-library/react";
++import { Provider } from "jotai";
++import { afterEach, beforeEach, expect, it, vi } from "vitest";
++import { getFavoriteTracks } from "../api/tidal";
++import { favoriteTrackIdsAtom } from "../atoms/favorites";
++import { PageScrollProvider } from "../contexts/PageScrollContext";
++import { ToastProvider } from "../contexts/ToastContext";
++import { FAVORITE_TRACKS_PAGE_SIZE } from "../lib/trackSources";
++import FavoritesView from "./FavoritesView";
++import { signedIn } from "./tv/tvTestUtils";
++
++vi.mock(import("../api/tidal"), async (importOriginal) => ({
++  ...(await importOriginal()),
++  getFavoriteTracks: vi.fn(),
++  getFavoriteVideos: vi.fn().mockResolvedValue([]),
++}));
++
++const observed = new Map<Element, () => void>();
++const getTracks = vi.mocked(getFavoriteTracks);
++const page = { limit: FAVORITE_TRACKS_PAGE_SIZE, totalNumberOfItems: 250 };
++const requestedOffsets = () => getTracks.mock.calls.map(([, offset]) => offset);
++
++class StubIntersectionObserver {
++  private target?: Element;
++
++  constructor(
++    private callback: (entries: { isIntersecting: boolean }[]) => void,
++  ) {}
++
++  observe(target: Element) {
++    this.target = target;
++    observed.set(target, () => this.callback([{ isIntersecting: true }]));
++  }
++
++  disconnect() {
++    if (this.target) observed.delete(this.target);
++  }
++}
++
++class StubResizeObserver {
++  observe() {}
++  unobserve() {}
++  disconnect() {}
++}
++
++beforeEach(() => {
++  // Reject unexpected requests so a non-advancing loop cannot hang the test.
++  getTracks
++    .mockReset()
++    .mockRejectedValue(new Error("Unexpected favorite tracks request"));
++  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
++  vi.stubGlobal("IntersectionObserver", StubIntersectionObserver);
++  vi.stubGlobal("ResizeObserver", StubResizeObserver);
++  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
++});
++
++afterEach(() => {
++  cleanup();
++  observed.clear();
++  vi.useRealTimers();
++  vi.unstubAllGlobals();
++  vi.restoreAllMocks();
++});
++
++async function renderFavorites(favoriteIds: number[] = []) {
++  const store = signedIn(42);
++  store.set(favoriteTrackIdsAtom, new Set(favoriteIds));
++  const scroller = document.createElement("div");
++  // Give the real virtualized TrackList a nonzero viewport in jsdom.
++  Object.defineProperties(scroller, {
++    offsetHeight: { value: 480 },
++    offsetWidth: { value: 800 },
++  });
++  await act(async () => {
++    render(
++      <Provider store={store}>
++        <ToastProvider>
++          <PageScrollProvider element={scroller}>
++            <FavoritesView onBack={vi.fn()} />
++          </PageScrollProvider>
++        </ToastProvider>
++      </Provider>,
++    );
++  });
++}
++
++async function focusSearch() {
++  await act(async () => {
++    fireEvent.focus(
++      screen.getByPlaceholderText("Filter on title, artist or album"),
++    );
++    await vi.advanceTimersByTimeAsync(0);
++  });
++}
++
++it.each(["search focus", "infinite scroll"])(
++  "stops paging after an empty favorite tracks page via %s",
++  async (trigger) => {
++    const track = { id: 10, title: "Still loved", duration: 180 };
++    getTracks
++      .mockResolvedValueOnce({ ...page, offset: 0, items: [track] })
++      .mockResolvedValueOnce({ ...page, offset: 1, items: [] });
++    await renderFavorites([track.id]);
++
++    expect(screen.getByText(track.title)).toBeTruthy();
++    expect(screen.getAllByText("250 TRACKS")).toHaveLength(2);
++    expect(requestedOffsets()).toEqual([0]);
++    expect(observed.size).toBe(1);
++    const [[sentinel, intersect]] = observed;
++    if (trigger === "search focus") {
++      await focusSearch();
++    } else {
++      await act(async () => intersect());
++    }
++
++    expect(requestedOffsets()).toEqual([0, 1]);
++    expect(screen.getByText(track.title)).toBeTruthy();
++    expect(screen.getAllByText("1 TRACK")).toHaveLength(2);
++    expect(observed.size).toBe(0);
++    expect(sentinel.isConnected).toBe(false);
++
++    fireEvent.blur(
++      screen.getByPlaceholderText("Filter on title, artist or album"),
++    );
++    await focusSearch();
++    expect(requestedOffsets()).toEqual([0, 1]);
++  },
++);
++
++it("does not retry an empty first page when search receives focus", async () => {
++  getTracks.mockResolvedValueOnce({ ...page, offset: 0, items: [] });
++  await renderFavorites();
++  expect(screen.getByText("0 TRACKS")).toBeTruthy();
++  expect(screen.getByText("No loved tracks yet")).toBeTruthy();
++  expect(observed.size).toBe(0);
++
++  await focusSearch();
++  expect(requestedOffsets()).toEqual([0]);
++});
+diff --git a/src/components/FavoritesView.tsx b/src/components/FavoritesView.tsx
+index 710622cd4..d514269b1 100644
+--- a/src/components/FavoritesView.tsx
++++ b/src/components/FavoritesView.tsx
+@@ -26,7 +26,12 @@ import {
+   videoToTrack,
+ } from "../utils/itemHelpers";
+ import { favoriteTrackIdsAtom, trackSortPrefsAtom } from "../atoms/favorites";
+-import { type Track, type TidalVideo, type MediaItemType } from "../types";
++import {
++  type Track,
++  type TidalVideo,
++  type MediaItemType,
++  type PaginatedTracks,
++} from "../types";
+ import TrackList from "./TrackList";
+ import MediaGrid from "./MediaGrid";
+ import MediaCard from "./MediaCard";
+@@ -76,7 +81,10 @@ export default function FavoritesView({ onBack }: FavoritesViewProps) {
+   const [tab, setTab] = useViewTab<FavoritesTab>("tracks", FAVORITES_TABS);
+ 
+   const [allTracks, setAllTracks] = useState<Track[]>([]);
+-  const [totalTracks, setTotalTracks] = useState(0);
++  // TIDAL's total is only an estimate until pagination is exhausted.
++  const [reportedTrackTotal, setReportedTrackTotal] = useState<number | null>(
++    null,
++  );
+   const [loading, setLoading] = useState(true);
+   const [loadingMore, setLoadingMore] = useState(false);
+   const [error, setError] = useState<string | null>(null);
+@@ -157,11 +165,14 @@ export default function FavoritesView({ onBack }: FavoritesViewProps) {
+         if (generationRef.current !== gen) return;
+ 
+         setAllTracks(firstPage.items);
+-        setTotalTracks(firstPage.totalNumberOfItems);
+-        offsetRef.current = firstPage.items.length;
+-        rawTracksRef.current = firstPage.items;
+         hasMoreRef.current =
++          firstPage.items.length > 0 &&
+           firstPage.items.length < firstPage.totalNumberOfItems;
++        setReportedTrackTotal(
++          hasMoreRef.current ? firstPage.totalNumberOfItems : null,
++        );
++        offsetRef.current = firstPage.items.length;
++        rawTracksRef.current = firstPage.items;
+       } catch (err: any) {
+         if (generationRef.current !== gen) return;
+         console.error("Failed to load favorites:", err);
+@@ -287,6 +298,23 @@ export default function FavoritesView({ onBack }: FavoritesViewProps) {
+     }
+   }, [loadingMoreVideos, authTokens?.user_id]);
+ 
++  const appendTrackPage = useCallback((page: PaginatedTracks) => {
++    const { items, totalNumberOfItems } = page;
++    offsetRef.current += items.length;
++    // TIDAL can return an empty page even when its total says more remain.
++    // Keep fetching short nonempty pages, but never retry a non-advancing offset.
++    hasMoreRef.current =
++      items.length > 0 && offsetRef.current < totalNumberOfItems;
++    setReportedTrackTotal(hasMoreRef.current ? totalNumberOfItems : null);
++    if (items.length === 0) return;
++
++    rawTracksRef.current = [...rawTracksRef.current, ...items];
++    setAllTracks((prev) => {
++      const seen = new Set(prev.map((t) => t.id));
++      return [...prev, ...items.filter((t) => !seen.has(t.id))];
++    });
++  }, []);
++
+   // Fetch all remaining pages in the background, appending to state as they arrive
+   const fetchRemaining = useCallback(async () => {
+     if (bgFetchingRef.current || !hasMoreRef.current) return;
+@@ -305,27 +333,16 @@ export default function FavoritesView({ onBack }: FavoritesViewProps) {
+           sortDirection ?? "DESC",
+         );
+         if (generationRef.current !== gen) return;
+-
+-        const newItems = page.items;
+-        startTransition(() => {
+-          setAllTracks((prev) => {
+-            const seen = new Set(prev.map((t) => t.id));
+-            return [...prev, ...newItems.filter((t) => !seen.has(t.id))];
+-          });
+-          setTotalTracks(page.totalNumberOfItems);
+-        });
+-        offsetRef.current += newItems.length;
+-        rawTracksRef.current = [...rawTracksRef.current, ...newItems];
+-        hasMoreRef.current = offsetRef.current < page.totalNumberOfItems;
++        startTransition(() => appendTrackPage(page));
+       }
+     } catch (err) {
+       console.error("Failed to background-fetch favorites:", err);
+     } finally {
+       bgFetchingRef.current = false;
+     }
+-  }, [authTokens?.user_id, sortColumn, sortDirection]);
++  }, [authTokens?.user_id, sortColumn, sortDirection, appendTrackPage]);
+ 
+-  // Manual load-more (infinite scroll trigger) — also kicks off full background fetch
++  // Fetch one page for infinite scroll or scroll restoration.
+   const loadMore = useCallback(async () => {
+     if (loadingMore || !hasMoreRef.current) return;
+     if (bgFetchingRef.current) return; // background fetch already running
+@@ -343,22 +360,22 @@ export default function FavoritesView({ onBack }: FavoritesViewProps) {
+         sortDirection ?? "DESC",
+       );
+       if (generationRef.current !== gen) return;
+-      setAllTracks((prev) => {
+-        const seen = new Set(prev.map((t) => t.id));
+-        return [...prev, ...page.items.filter((t) => !seen.has(t.id))];
+-      });
+-      setTotalTracks(page.totalNumberOfItems);
+-      offsetRef.current += page.items.length;
+-      rawTracksRef.current = [...rawTracksRef.current, ...page.items];
+-      hasMoreRef.current = offsetRef.current < page.totalNumberOfItems;
++      appendTrackPage(page);
+     } catch (err) {
+       console.error("Failed to load more favorites:", err);
+     } finally {
+       setLoadingMore(false);
+     }
+-  }, [loadingMore, authTokens?.user_id, sortColumn, sortDirection]);
+-
+-  const hasMore = allTracks.length < totalTracks;
++  }, [
++    loadingMore,
++    authTokens?.user_id,
++    sortColumn,
++    sortDirection,
++    appendTrackPage,
++  ]);
++
++  const hasMore = reportedTrackTotal !== null;
++  const totalTracks = reportedTrackTotal ?? allTracks.length;
+ 
+   // Filter out unfavorited tracks in real-time
+   const tracks = useMemo(
+diff --git a/src/lib/trackSources.test.ts b/src/lib/trackSources.test.ts
+index 4cf7f0503..dca079d7f 100644
+--- a/src/lib/trackSources.test.ts
++++ b/src/lib/trackSources.test.ts
+@@ -75,6 +75,17 @@ describe("pagers", () => {
+     expect(page.hasMore).toBe(true);
+   });
+ 
++  it("favorites pager stops at an empty page despite an inflated total", async () => {
++    vi.mocked(api.getFavoriteTracks).mockResolvedValue({
++      items: [],
++      totalNumberOfItems: 82,
++      offset: 7,
++      limit: FAVORITE_TRACKS_PAGE_SIZE,
++    });
++    const page = await favoriteTracksPager(3, "DATE", "DESC")(7);
++    expect(page).toEqual({ items: [], hasMore: false });
++  });
++
+   it("video pager maps videos to tracks; a short page ends it", async () => {
+     vi.mocked(api.getFavoriteVideos).mockResolvedValue([
+       { id: 9, title: "V" } as never,
+diff --git a/src/lib/trackSources.ts b/src/lib/trackSources.ts
+index c3574ada8..c22d9bff4 100644
+--- a/src/lib/trackSources.ts
++++ b/src/lib/trackSources.ts
+@@ -77,7 +77,9 @@ export const favoriteTracksPager =
+     );
+     return {
+       items: page.items,
+-      hasMore: offset + page.items.length < page.totalNumberOfItems,
++      hasMore:
++        page.items.length > 0 &&
++        offset + page.items.length < page.totalNumberOfItems,
+     };
+   };
+ 

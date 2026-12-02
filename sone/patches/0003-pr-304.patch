@@ -1,0 +1,52 @@
+From 9c44fb2e88e1dc6f5e9a7afe6ce3406edce5a751 Mon Sep 17 00:00:00 2001
+X-Vibectl-PR: https://github.com/lullabyx/sone/pull/304 sha256=73298251affeede4980583cde593d4e9beff104f08a28995b07030026f7e2857
+From: Maik Glatki <maik@glatki.eu>
+Date: Sun, 29 Nov 2026 15:11:05 +0100
+Subject: [PATCH] perf(ui): stop the lyrics sync loop while the drawer is
+ closed [AI-assisted]
+
+Based on lullabyX/sone#250.
+
+Co-authored-by: luismgo <291254004+luismgo@users.noreply.github.com>
+---
+ src/components/NowPlayingDrawer.tsx | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/src/components/NowPlayingDrawer.tsx b/src/components/NowPlayingDrawer.tsx
+index f54f25250..7c6cd6ceb 100644
+--- a/src/components/NowPlayingDrawer.tsx
++++ b/src/components/NowPlayingDrawer.tsx
+@@ -38,6 +38,7 @@ import {
+ } from "../atoms/playback";
+ import {
+   decorationsAtom,
++  drawerOpenAtom,
+   hideTitleBarAtom,
+   maximizedPlayerAtom,
+   videoCoversAtom,
+@@ -951,6 +952,7 @@ const LyricsLine = memo(function LyricsLine({
+ const LyricsTab = memo(function LyricsTab() {
+   const currentTrack = useAtomValue(currentTrackAtom);
+   const isPlaying = useAtomValue(isPlayingAtom);
++  const drawerOpen = useAtomValue(drawerOpenAtom);
+   const [lyrics, setLyrics] = useState<Lyrics | null>(null);
+   const [loading, setLoading] = useState(true);
+   const [error, setError] = useState<string | null>(null);
+@@ -1017,7 +1019,7 @@ const LyricsTab = memo(function LyricsTab() {
+ 
+   // Sync active line with interpolated position — rAF loop, state update only on line change
+   useEffect(() => {
+-    if (lrcLines.length === 0 || !isPlaying) return;
++    if (lrcLines.length === 0 || !isPlaying || !drawerOpen) return;
+ 
+     let rafId: number;
+     const tick = () => {
+@@ -1032,7 +1034,7 @@ const LyricsTab = memo(function LyricsTab() {
+ 
+     rafId = requestAnimationFrame(tick);
+     return () => cancelAnimationFrame(rafId);
+-  }, [lrcLines, isPlaying]);
++  }, [lrcLines, isPlaying, drawerOpen]);
+ 
+   // The rAF loop is idle while paused — re-sync once per seek
+   useEffect(() => {

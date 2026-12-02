@@ -115,7 +115,7 @@ func apply(ctx context.Context, p project.Project, force bool) error {
 			return err
 		}
 		if filepath.Ext(patch) == ".patch" {
-			if err := process.Run(ctx, checkout, "git", "am", "--no-gpg-sign", "--", patch); err != nil {
+			if err := process.Run(ctx, checkout, "git", "am", "--3way", "--no-gpg-sign", "--", patch); err != nil {
 				return err
 			}
 			continue

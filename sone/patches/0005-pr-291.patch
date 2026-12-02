@@ -1,0 +1,40 @@
+From de9f7f21234ea78071219ac8e7e32385b4e858ad Mon Sep 17 00:00:00 2001
+X-Vibectl-PR: https://github.com/lullabyx/sone/pull/291 sha256=a64ab2f79c84e5cad25b26da30d4f3a710388f868cda259aa53194e8ed4802b5
+From: Kevin Hilman <khilman@baylibre.com>
+Date: Mon, 16 Nov 2026 15:51:24 -0800
+Subject: [PATCH] fix(tracklist): let a third header click clear the sort
+
+Clicking a track-list column header only toggled between ascending and
+descending, so once a playlist was sorted there was no way back to its
+saved (custom) order. The choice is also persisted per playlist, so the
+playlist stayed sorted across restarts.
+
+Cycle ASC -> DESC -> unsorted instead. Clearing goes through the
+existing onSort(null, null) path, which drops the saved preference and
+refetches the playlist in its saved order (Favorites falls back to its
+default date-added sort).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/components/TrackList.tsx | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/src/components/TrackList.tsx b/src/components/TrackList.tsx
+index a9b1da7df..b29188f05 100644
+--- a/src/components/TrackList.tsx
++++ b/src/components/TrackList.tsx
+@@ -747,8 +747,12 @@ export default memo(function TrackList({
+   const handleHeaderClick = (column: string) => {
+     if (!onSort) return;
+     if (sortColumn === column) {
+-      // Toggle direction
+-      onSort(column, sortDirection === "ASC" ? "DESC" : "ASC");
++      // Cycle ASC -> DESC -> unsorted (the playlist's saved/custom order)
++      if (sortDirection === "DESC") {
++        onSort(null, null);
++      } else {
++        onSort(column, "DESC");
++      }
+     } else {
+       onSort(column, "ASC");
+     }
